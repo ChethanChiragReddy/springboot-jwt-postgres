@@ -9,6 +9,7 @@ A stateless JWT authentication API built with Java 21 and Spring Boot 3.5. It us
 - JWT login with a configurable 30-minute lifetime
 - Protected `/api/me` profile endpoint
 - Redis caching for authentication lookups
+- Per-IP rate limiting for login and registration
 - Docker Compose stack with PostgreSQL, Redis, and the application
 - Duplicate-email and invalid-credentials handling
 
@@ -250,6 +251,11 @@ mvn test
 | `JWT_SECRET` | Required | Base64-encoded secret of at least 32 bytes |
 | `REDIS_HOST` | `localhost` | Redis host |
 | `REDIS_PORT` | `6379` | Redis port |
+| `RATE_LIMIT_ENABLED` | `true` | Enable public authentication endpoint rate limiting |
+| `RATE_LIMIT_LOGIN_LIMIT` | `5` | Login requests allowed per IP per login window |
+| `RATE_LIMIT_LOGIN_WINDOW_SECONDS` | `60` | Login rate-limit window in seconds |
+| `RATE_LIMIT_REGISTER_LIMIT` | `10` | Registration requests allowed per IP per registration window |
+| `RATE_LIMIT_REGISTER_WINDOW_SECONDS` | `60` | Registration rate-limit window in seconds |
 | `app.jwt.issuer` | `jwt-auth-demo` | JWT issuer claim |
 | `app.jwt.expiry-minutes` | `30` | JWT lifetime |
 
@@ -275,6 +281,7 @@ src/main/java/com/example/jwtauth/
 - JWTs are signed with HS256 and validated for issuer and expiry.
 - Tokens are stateless and are not stored in PostgreSQL.
 - Redis caches an email and BCrypt password hash for 10 minutes. It does not cache plaintext passwords.
+- Login and registration requests are limited per client IP. Limited requests return `429 Too Many Requests` with `Retry-After` and rate-limit headers.
 - Account deletion or password changes do not immediately revoke an already-issued JWT.
 - This project does not include logout/revocation, refresh tokens, email verification, password reset, roles, rate limiting, or MFA.
 - `spring.jpa.hibernate.ddl-auto=update` is for development. Use database migrations such as Flyway or Liquibase in production.

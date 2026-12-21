@@ -18,6 +18,12 @@ spring:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
 app:
+  rate-limit:
+    enabled: ${RATE_LIMIT_ENABLED:true}
+    login-limit: ${RATE_LIMIT_LOGIN_LIMIT:5}
+    login-window-seconds: ${RATE_LIMIT_LOGIN_WINDOW_SECONDS:60}
+    register-limit: ${RATE_LIMIT_REGISTER_LIMIT:10}
+    register-window-seconds: ${RATE_LIMIT_REGISTER_WINDOW_SECONDS:60}
   jwt:
     secret: ${JWT_SECRET} # required: base64-encoded 32+ random bytes
     issuer: jwt-auth-demo
