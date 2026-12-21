@@ -1,5 +1,7 @@
 # Spring Boot JWT Authentication
 
+@author chethan chirag reddy
+
 A stateless JWT authentication API built with Java 21 and Spring Boot 3.5. PostgreSQL stores user accounts, Redis caches successful authentication lookups, and Spring Security validates HS256 bearer tokens.
 
 ## Features
@@ -7,6 +9,7 @@ A stateless JWT authentication API built with Java 21 and Spring Boot 3.5. Postg
 - Email/password registration and login
 - BCrypt password hashing
 - Stateless HS256 JWT access tokens
+- Redis-backed logout and token revocation
 - Protected `/api/me` profile endpoint
 - Redis-backed credential lookup caching
 - Configurable per-IP rate limits for login and registration
@@ -24,6 +27,22 @@ A stateless JWT authentication API built with Java 21 and Spring Boot 3.5. Postg
 | Database | PostgreSQL 17 |
 | Cache | Redis 7 |
 | Build | Maven |
+
+## Architecture
+
+```text
+Client
+  |
+  | HTTP + optional Bearer JWT
+  v
+Spring Security -> RateLimit filter -> Auth / Profile controllers
+                         |                  |
+                         |                  +-> PostgreSQL (users)
+                         |
+                         +-> Redis (credential cache and revoked JTIs)
+```
+
+JWTs contain an issuer, subject, issued-at time, expiry, and unique JTI. PostgreSQL owns user accounts, Redis caches successful credential lookups for 10 minutes, and Redis also stores revoked JTIs until the corresponding token expires.
 
 ## Quick start with Docker Compose
 
@@ -99,6 +118,7 @@ docker compose down -v
 | --- | --- | --- | --- |
 | `POST` | `/api/auth/register` | Public | Create an account |
 | `POST` | `/api/auth/login` | Public | Authenticate and return a JWT |
+| `POST` | `/api/auth/logout` | Bearer token | Revoke the current JWT |
 | `GET` | `/api/me` | Bearer token | Return the authenticated email |
 
 ### Register
@@ -161,6 +181,15 @@ Response:
 }
 ```
 
+### Logout
+
+```bash
+curl -i -X POST http://localhost:8080/api/auth/logout \
+  -H "Authorization: Bearer <jwt>"
+```
+
+Logout returns `204 No Content` and immediately revokes the JWT. Revoked tokens receive `401 Unauthorized` until their original expiry time.
+
 Requests that exceed the configured rate limit return `429 Too Many Requests`. The response includes `Retry-After`, `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset` headers.
 
 ## Run locally with Maven
@@ -212,6 +241,8 @@ Run the test suite:
 mvn test
 ```
 
+The unit tests cover credential lookup/caching behavior and fixed-window authentication endpoint rate limiting.
+
 ## Configuration
 
 | Variable or property | Default | Description |
@@ -239,8 +270,10 @@ src/main/java/com/example/jwtauth/
 │   ├── AuthController.java
 │   └── ProfileController.java
 ├── security/
+│   ├── JwtRevocationService.java
 │   ├── RateLimitProperties.java
 │   ├── RateLimitingFilter.java
+│   ├── RevokedJwtValidator.java
 │   └── SecurityConfig.java
 ├── user/
 │   ├── AppUser.java
@@ -249,12 +282,40 @@ src/main/java/com/example/jwtauth/
 └── JwtAuthApplication.java
 ```
 
+## Troubleshooting
+
+### App container fails at startup
+
+Check that `.env` contains a valid `JWT_SECRET` and `DB_PASSWORD`:
+
+```bash
+docker compose config
+docker compose logs app
+```
+
+`JWT_SECRET` must be Base64-encoded and decode to at least 32 bytes. A bad secret or database password mismatch prevents startup or database connectivity.
+
+### PostgreSQL or Redis connection errors
+
+For local Maven runs, make sure the containers are running:
+
+```bash
+docker compose up -d db redis
+docker compose ps
+```
+
+The Compose database is exposed on host port `5433`. The application container uses internal port `5432` through the `db` service.
+
+### JWT is rejected
+
+Confirm that the request uses `Authorization: Bearer <accessToken>`, the token has not expired, and the issuer matches `jwt-auth-demo`. Tokens are also rejected after logout until their original expiry time.
+
 ## Security notes
 
 - JWTs are signed with HS256 and validated for issuer and expiry.
-- Tokens are stateless and are not stored in PostgreSQL.
+- Tokens are stateless and are not stored in PostgreSQL; revoked JTIs are stored in Redis until token expiry.
 - Redis caches successful email lookups and BCrypt password hashes for 10 minutes; plaintext passwords are never cached.
 - Account deletion or password changes do not immediately revoke an already-issued JWT.
-- A fixed JWT-only implementation does not provide logout/revocation, refresh tokens, email verification, password reset, roles, or MFA.
+- Logout revokes the current access token through its JTI; the implementation does not provide refresh tokens, email verification, password reset, roles, or MFA.
 - `spring.jpa.hibernate.ddl-auto=update` is intended for development. Use a migration tool such as Flyway or Liquibase in production.
 - Use HTTPS and a secrets manager before deploying outside a local or trusted environment.

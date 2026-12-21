@@ -10,10 +10,12 @@ import jakarta.validation.constraints.Size;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Locale;
+import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
@@ -21,8 +23,10 @@ import org.springframework.security.oauth2.jwt.JwtClaimsSet;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
 import org.springframework.security.oauth2.jwt.JwsHeader;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
+import com.example.jwtauth.security.JwtRevocationService;
 
 @RestController
 @RequestMapping("/api/auth")
@@ -31,17 +35,20 @@ public class AuthController {
     private final UserAuthenticationLookupService userLookup;
     private final PasswordEncoder passwords;
     private final JwtEncoder jwtEncoder;
+    private final JwtRevocationService revocationService;
     private final String issuer;
     private final long expiryMinutes;
 
     public AuthController(UserRepository users, UserAuthenticationLookupService userLookup,
             PasswordEncoder passwords, JwtEncoder jwtEncoder,
+            JwtRevocationService revocationService,
             @Value("${app.jwt.issuer}") String issuer,
             @Value("${app.jwt.expiry-minutes}") long expiryMinutes) {
         this.users = users;
         this.userLookup = userLookup;
         this.passwords = passwords;
         this.jwtEncoder = jwtEncoder;
+        this.revocationService = revocationService;
         this.issuer = issuer;
         this.expiryMinutes = expiryMinutes;
     }
@@ -73,8 +80,17 @@ public class AuthController {
         Instant now = Instant.now();
         Instant expires = now.plus(expiryMinutes, ChronoUnit.MINUTES);
         JwtClaimsSet claims = JwtClaimsSet.builder()
+            .id(UUID.randomUUID().toString())
             .issuer(issuer).subject(user.email()).issuedAt(now).expiresAt(expires).build();
         String jwt = jwtEncoder.encode(JwtEncoderParameters.from(JwsHeader.with(MacAlgorithm.HS256).build(), claims)).getTokenValue();
         return new TokenResponse("Bearer", jwt, expiryMinutes * 60);
+    }
+
+    @PostMapping("/logout")
+    public ResponseEntity<Void> logout(@AuthenticationPrincipal Jwt jwt) {
+        if (jwt != null) {
+            revocationService.revokeToken(jwt.getId(), jwt.getExpiresAt());
+        }
+        return ResponseEntity.noContent().build();
     }
 }
