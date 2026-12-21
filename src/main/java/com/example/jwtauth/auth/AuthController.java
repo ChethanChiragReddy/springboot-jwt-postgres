@@ -1,0 +1,80 @@
+package com.example.jwtauth.auth;
+
+import com.example.jwtauth.user.UserAuthenticationLookupService;
+import com.example.jwtauth.user.AppUser;
+import com.example.jwtauth.user.UserRepository;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Email;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.Locale;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
+import org.springframework.security.oauth2.jwt.JwtClaimsSet;
+import org.springframework.security.oauth2.jwt.JwtEncoder;
+import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
+import org.springframework.security.oauth2.jwt.JwsHeader;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+
+@RestController
+@RequestMapping("/api/auth")
+public class AuthController {
+    private final UserRepository users;
+    private final UserAuthenticationLookupService userLookup;
+    private final PasswordEncoder passwords;
+    private final JwtEncoder jwtEncoder;
+    private final String issuer;
+    private final long expiryMinutes;
+
+    public AuthController(UserRepository users, UserAuthenticationLookupService userLookup,
+            PasswordEncoder passwords, JwtEncoder jwtEncoder,
+            @Value("${app.jwt.issuer}") String issuer,
+            @Value("${app.jwt.expiry-minutes}") long expiryMinutes) {
+        this.users = users;
+        this.userLookup = userLookup;
+        this.passwords = passwords;
+        this.jwtEncoder = jwtEncoder;
+        this.issuer = issuer;
+        this.expiryMinutes = expiryMinutes;
+    }
+
+    public record Credentials(@NotBlank @Email String email,
+                              @NotBlank @Size(min = 8, max = 72) String password) {}
+    public record Registered(Long id, String email) {}
+    public record TokenResponse(String tokenType, String accessToken, long expiresInSeconds) {}
+
+    @PostMapping("/register")
+    public ResponseEntity<Registered> register(@Valid @RequestBody Credentials request) {
+        String email = request.email().trim().toLowerCase(Locale.ROOT);
+        if (users.existsByEmail(email)) throw new ResponseStatusException(HttpStatus.CONFLICT, "Email already registered");
+        try {
+            AppUser saved = users.saveAndFlush(new AppUser(email, passwords.encode(request.password())));
+            return ResponseEntity.status(HttpStatus.CREATED).body(new Registered(saved.getId(), saved.getEmail()));
+        } catch (DataIntegrityViolationException e) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Email already registered");
+        }
+    }
+
+    @PostMapping("/login")
+    public TokenResponse login(@Valid @RequestBody Credentials request) {
+        String email = request.email().trim().toLowerCase(Locale.ROOT);
+        UserAuthenticationLookupService.LoginCredentials user = userLookup.findByEmail(email);
+        if (!passwords.matches(request.password(), user.passwordHash())) {
+            throw new BadCredentialsException("Invalid credentials");
+        }
+        Instant now = Instant.now();
+        Instant expires = now.plus(expiryMinutes, ChronoUnit.MINUTES);
+        JwtClaimsSet claims = JwtClaimsSet.builder()
+            .issuer(issuer).subject(user.email()).issuedAt(now).expiresAt(expires).build();
+        String jwt = jwtEncoder.encode(JwtEncoderParameters.from(JwsHeader.with(MacAlgorithm.HS256).build(), claims)).getTokenValue();
+        return new TokenResponse("Bearer", jwt, expiryMinutes * 60);
+    }
+}

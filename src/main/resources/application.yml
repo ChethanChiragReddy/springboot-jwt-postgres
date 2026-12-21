@@ -1,0 +1,24 @@
+server:
+  port: 8080
+spring:
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/authdb}
+    username: ${DB_USERNAME:authuser}
+    password: ${DB_PASSWORD:local_dev_password}
+  jpa:
+    hibernate:
+      ddl-auto: update # demo only: use Flyway/Liquibase migrations for production
+    open-in-view: false
+  cache:
+    type: redis
+    redis:
+      time-to-live: 10m
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+app:
+  jwt:
+    secret: ${JWT_SECRET} # required: base64-encoded 32+ random bytes
+    issuer: jwt-auth-demo
+    expiry-minutes: 30
