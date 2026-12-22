@@ -26,6 +26,53 @@ A stateless authentication API built with Java 21 and Spring Boot 3.5. It uses P
 | Cache | Redis 7 |
 | Build | Maven |
 
+## Architecture
+
+```mermaid
+flowchart LR
+    Client["Client"]
+
+    subgraph Spring["Spring Boot API"]
+        Filter["Rate limiting filter"]
+        Security["Spring Security<br/>JWT resource server"]
+        Auth["AuthController"]
+        Profile["ProfileController"]
+        Admin["AdminController"]
+        Lookup["Credential lookup service"]
+        Reset["Password reset service"]
+        Revocation["JWT revocation service"]
+    end
+
+    PostgreSQL[("PostgreSQL")]
+    Redis[("Redis")]
+
+    Client -->|"HTTP request"| Filter
+    Filter --> Security
+    Security -->|"Public auth endpoints"| Auth
+    Security -->|"Bearer token"| Profile
+    Security -->|"ADMIN role"| Admin
+
+    Auth --> Lookup
+    Auth -->|"Sign / issue JWT"| Security
+    Auth --> Reset
+    Auth --> Revocation
+    Lookup <-->|"Cached credential lookup"| Redis
+    Lookup -->|"Load account"| PostgreSQL
+    Reset -->|"Reset token<br/>15-minute TTL"| Redis
+    Reset -->|"Update password"| PostgreSQL
+    Revocation -->|"Store revoked JTI"| Redis
+    Auth -->|"Register / login"| PostgreSQL
+```
+
+### Request flow
+
+1. The client sends a request to the Spring Boot API.
+2. The rate-limiting filter checks authentication requests by client IP.
+3. Spring Security permits public authentication endpoints or validates protected requests with an HS256 JWT.
+4. Login requests use PostgreSQL account data and BCrypt password verification; successful login creates a signed JWT containing the subject, role, issuer, expiry, and JTI.
+5. Protected requests check JWT validity and role access. Logout stores the JWT JTI in Redis until the token expires.
+6. Redis also caches credential lookups and stores password reset tokens with a 15-minute TTL.
+
 ## Quick start
 
 ### Prerequisites
