@@ -39,7 +39,7 @@ class UserAuthenticationLookupServiceTest {
     @Test
     void cachesSuccessfulLookupByEmail() {
         String email = "user@example.com";
-        when(users.findByEmail(email)).thenReturn(Optional.of(new AppUser(email, "bcrypt-hash")));
+        when(users.findByEmail(email)).thenReturn(Optional.of(new AppUser(email, "bcrypt-hash", Role.ADMIN)));
 
         UserAuthenticationLookupService.LoginCredentials first = lookup.findByEmail(email);
         UserAuthenticationLookupService.LoginCredentials second = lookup.findByEmail(email);
@@ -47,6 +47,7 @@ class UserAuthenticationLookupServiceTest {
         assertEquals(first, second);
         assertEquals(email, first.email());
         assertEquals("bcrypt-hash", first.passwordHash());
+        assertEquals(Role.ADMIN, first.role());
         verify(users, times(1)).findByEmail(email);
     }
 

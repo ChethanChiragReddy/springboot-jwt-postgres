@@ -10,7 +10,11 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api")
 public class ProfileController {
     @GetMapping("/me")
-    public Map<String, String> me(Authentication authentication) {
-        return Map.of("email", authentication.getName());
+    public Map<String, Object> me(Authentication authentication) {
+        return Map.of(
+            "email", authentication.getName(),
+            "roles", authentication.getAuthorities().stream()
+                .map(authority -> authority.getAuthority())
+                .toList());
     }
 }

@@ -1,22 +1,19 @@
 # Spring Boot JWT Authentication
 
-@author chethan chirag reddy
-
-A stateless JWT authentication API built with Java 21 and Spring Boot 3.5. PostgreSQL stores user accounts, Redis caches authentication lookups and stores expiring password reset tokens, and Spring Security validates HS256 bearer tokens.
+A stateless authentication API built with Java 21 and Spring Boot 3.5. It uses PostgreSQL for accounts, Redis for reset tokens and logout revocation, Spring Security for bearer-token protection, and BCrypt for password hashing.
 
 ## Features
 
-- Email/password registration and login
-- BCrypt password hashing
-- Stateless HS256 JWT access tokens
-- Redis-backed logout and token revocation
-- Protected `/api/me` profile endpoint
-- Redis-backed credential lookup caching
-- Configurable per-IP rate limits for login and registration
-- Password reset tokens in Redis expire after 15 minutes
+- User registration and login
+- HS256 JWT access tokens with issuer, expiry, and JTI claims
+- Role-based authorization (`USER` and `ADMIN`)
+- Redis-backed logout revocation
+- Redis-cached credential lookups
+- Per-IP rate limiting for login and registration
+- Password reset tokens with a 15-minute TTL
 - Docker Compose setup for the API, PostgreSQL, and Redis
 
-## Stack
+## Technology
 
 | Component | Technology |
 | --- | --- |
@@ -29,31 +26,13 @@ A stateless JWT authentication API built with Java 21 and Spring Boot 3.5. Postg
 | Cache | Redis 7 |
 | Build | Maven |
 
-## Architecture
-
-```text
-Client
-  |
-  | HTTP + optional Bearer JWT
-  v
-Spring Security -> RateLimit filter -> Auth / Profile controllers
-                         |                  |
-                         |                  +-> PostgreSQL (users)
-                         |
-                         +-> Redis (credential cache, revoked JTIs, reset tokens)
-```
-
-JWTs contain an issuer, subject, issued-at time, expiry, and unique JTI. PostgreSQL owns user accounts, Redis caches successful credential lookups for 10 minutes, stores revoked JTIs until token expiry, and stores password reset tokens for 15 minutes.
-
-## Quick start with Docker Compose
+## Quick start
 
 ### Prerequisites
 
 - Docker Desktop or Docker Engine with Compose
 
-### 1. Configure environment variables
-
-Copy the example environment file:
+Create a local environment file:
 
 **Windows PowerShell**
 
@@ -67,24 +46,17 @@ Copy-Item .env.example .env
 cp .env.example .env
 ```
 
-Set `DB_PASSWORD` and `JWT_SECRET` in `.env`. `JWT_SECRET` must be a Base64-encoded value that decodes to at least 32 bytes.
+Set `DB_PASSWORD` and `JWT_SECRET` in `.env`. `JWT_SECRET` must be Base64-encoded and must decode to at least 32 bytes.
 
-Generate a suitable secret in PowerShell:
+Generate a secret in PowerShell:
 
 ```powershell
 $bytes = New-Object byte[] 32
-[System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+[Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
 [Convert]::ToBase64String($bytes)
 ```
 
-Example `.env` format:
-
-```dotenv
-DB_PASSWORD=replace_with_a_strong_password
-JWT_SECRET=<base64-encoded-32-byte-secret>
-```
-
-### 2. Start the services
+Start the stack:
 
 ```bash
 docker compose up --build -d
@@ -93,21 +65,19 @@ docker compose logs -f app
 
 The API is available at `http://localhost:8080`.
 
-| Service | Host port |
+| Service | Host address |
 | --- | --- |
-| API | `8080` |
-| PostgreSQL | `5433` |
-| Redis | `6379` |
+| API | `http://localhost:8080` |
+| PostgreSQL | `localhost:5433`, database `authdb`, user `authuser` |
+| Redis | `localhost:6379` |
 
-PostgreSQL is reachable at `jdbc:postgresql://localhost:5433/authdb` with username `authuser`.
-
-### 3. Stop the services
+Stop the stack:
 
 ```bash
 docker compose down
 ```
 
-To remove the PostgreSQL volume and all registered accounts:
+Remove the PostgreSQL volume and all accounts:
 
 ```bash
 docker compose down -v
@@ -115,14 +85,15 @@ docker compose down -v
 
 ## API
 
-| Method | Endpoint | Authentication | Description |
+| Method | Endpoint | Access | Description |
 | --- | --- | --- | --- |
-| `POST` | `/api/auth/register` | Public | Create an account |
-| `POST` | `/api/auth/login` | Public | Authenticate and return a JWT |
-| `POST` | `/api/auth/forgot-password` | Public | Issue a 15-minute password reset token |
-| `POST` | `/api/auth/reset-password` | Public | Reset a password using a valid reset token |
+| `POST` | `/api/auth/register` | Public | Register a `USER` account |
+| `POST` | `/api/auth/login` | Public | Return a JWT |
+| `POST` | `/api/auth/forgot-password` or `/api/auth/forgot` | Public | Create a password reset token |
+| `POST` | `/api/auth/reset-password` or `/api/auth/reset` | Public | Reset a password |
 | `POST` | `/api/auth/logout` | Bearer token | Revoke the current JWT |
 | `GET` | `/api/me` | Bearer token | Return the authenticated email |
+| `GET` | `/api/admin/status` | Bearer token (`ADMIN`) | Confirm admin access |
 
 ### Register
 
@@ -132,26 +103,27 @@ curl -i -X POST http://localhost:8080/api/auth/register \
   -d '{"email":"test@example.com","password":"TestPass123!"}'
 ```
 
-Successful registration returns `201 Created`:
+Response: `201 Created`
 
 ```json
 {
   "id": 1,
-  "email": "test@example.com"
+  "email": "test@example.com",
+  "role": "USER"
 }
 ```
 
-The email must be valid and the password must be between 8 and 72 characters. An existing email returns `409 Conflict`.
+The email must be valid and the password must contain 8-72 characters. An existing email returns `409 Conflict`.
 
 ### Login
 
 ```bash
-curl -i -X POST http://localhost:8080/api/auth/login \
+curl -X POST http://localhost:8080/api/auth/login \
   -H "Content-Type: application/json" \
   -d '{"email":"test@example.com","password":"TestPass123!"}'
 ```
 
-Successful login returns `200 OK`:
+Response: `200 OK`
 
 ```json
 {
@@ -161,7 +133,7 @@ Successful login returns `200 OK`:
 }
 ```
 
-Invalid credentials return `401 Unauthorized` with:
+Invalid credentials return `401 Unauthorized`:
 
 ```json
 {
@@ -174,36 +146,37 @@ Invalid credentials return `401 Unauthorized` with:
 Request a reset token:
 
 ```bash
-curl -i -X POST http://localhost:8080/api/auth/forgot-password \
+curl -X POST http://localhost:8080/api/auth/forgot-password \
   -H "Content-Type: application/json" \
   -d '{"email":"test@example.com"}'
 ```
 
-The response includes a 15-minute `resetToken` for this demo. In production, deliver this value through a secure email service instead of returning it in the API response.
+The response is intentionally the same for known and unknown emails. It includes `resetToken` when the account exists:
 
-Reset the password with:
-
-```bash
-curl -i -X POST http://localhost:8080/api/auth/reset-password \
-  -H "Content-Type: application/json" \
-  -d '{"token":"<resetToken>","newPassword":"NewPass123!"}'
+```json
+{
+  "message": "If the email is registered, a password reset token has been issued.",
+  "resetToken": "<reset-token>"
+}
 ```
 
-Invalid or expired reset tokens return `400 Bad Request`. A successful reset invalidates the token and clears the cached credential lookup for the account. The alias fields `resetToken` and `password` are also accepted in the reset request.
+This project returns reset tokens directly for local/demo use. A production deployment should deliver them through a secure email service.
 
-### Get the current profile
+Reset the password:
+
+```bash
+curl -X POST http://localhost:8080/api/auth/reset-password \
+  -H "Content-Type: application/json" \
+  -d '{"token":"<reset-token>","newPassword":"NewPass123!"}'
+```
+
+`resetToken` is accepted as an alias for `token`, and `password` is accepted as an alias for `newPassword`. Invalid or expired tokens return `400 Bad Request`.
+
+### Profile
 
 ```bash
 curl http://localhost:8080/api/me \
   -H "Authorization: Bearer <jwt>"
-```
-
-Response:
-
-```json
-{
-  "email": "test@example.com"
-}
 ```
 
 ### Logout
@@ -213,9 +186,7 @@ curl -i -X POST http://localhost:8080/api/auth/logout \
   -H "Authorization: Bearer <jwt>"
 ```
 
-Logout returns `204 No Content` and immediately revokes the JWT. Revoked tokens receive `401 Unauthorized` until their original expiry time.
-
-Requests that exceed the configured rate limit return `429 Too Many Requests`. The response includes `Retry-After`, `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset` headers.
+Logout returns `204 No Content` and revokes the JWT's JTI in Redis until the token expires. Requests over the configured authentication rate limits return `429 Too Many Requests`.
 
 ## Run locally with Maven
 
@@ -226,21 +197,21 @@ Requests that exceed the configured rate limit return `429 Too Many Requests`. T
 - PostgreSQL
 - Redis
 
-Start PostgreSQL and Redis from Docker while running the application locally:
+Start PostgreSQL and Redis:
 
 ```bash
 docker compose up -d db redis
 ```
 
-Set the application environment and run it.
+Set environment variables and run the application.
 
 **Windows PowerShell**
 
 ```powershell
 $env:DB_URL = "jdbc:postgresql://localhost:5433/authdb"
 $env:DB_USERNAME = "authuser"
-$env:DB_PASSWORD = "<your-database-password>"
-$env:JWT_SECRET = "<your-base64-secret>"
+$env:DB_PASSWORD = "<database-password>"
+$env:JWT_SECRET = "<base64-secret>"
 $env:REDIS_HOST = "localhost"
 $env:REDIS_PORT = "6379"
 
@@ -252,30 +223,28 @@ mvn spring-boot:run
 ```bash
 export DB_URL="jdbc:postgresql://localhost:5433/authdb"
 export DB_USERNAME="authuser"
-export DB_PASSWORD="<your-database-password>"
-export JWT_SECRET="<your-base64-secret>"
+export DB_PASSWORD="<database-password>"
+export JWT_SECRET="<base64-secret>"
 export REDIS_HOST="localhost"
 export REDIS_PORT="6379"
 
 mvn spring-boot:run
 ```
 
-Run the test suite:
+Run tests:
 
 ```bash
 mvn test
 ```
 
-The unit tests cover credential lookup/caching behavior and fixed-window authentication endpoint rate limiting.
-
 ## Configuration
 
-| Variable or property | Default | Description |
+| Variable/property | Default | Description |
 | --- | --- | --- |
 | `DB_URL` | `jdbc:postgresql://localhost:5432/authdb` | PostgreSQL JDBC URL |
 | `DB_USERNAME` | `authuser` | PostgreSQL username |
 | `DB_PASSWORD` | `local_dev_password` | PostgreSQL password |
-| `JWT_SECRET` | Required | Base64-encoded secret of at least 32 bytes |
+| `JWT_SECRET` | Required | Base64-encoded secret that decodes to at least 32 bytes |
 | `REDIS_HOST` | `localhost` | Redis host |
 | `REDIS_PORT` | `6379` | Redis port |
 | `RATE_LIMIT_ENABLED` | `true` | Enable authentication endpoint rate limiting |
@@ -283,68 +252,53 @@ The unit tests cover credential lookup/caching behavior and fixed-window authent
 | `RATE_LIMIT_LOGIN_WINDOW_SECONDS` | `60` | Login rate-limit window |
 | `RATE_LIMIT_REGISTER_LIMIT` | `10` | Registration requests allowed per IP per window |
 | `RATE_LIMIT_REGISTER_WINDOW_SECONDS` | `60` | Registration rate-limit window |
-| `app.jwt.issuer` | `jwt-auth-demo` | JWT issuer claim |
-| `app.jwt.expiry-minutes` | `30` | JWT lifetime in minutes |
+| `app.jwt.issuer` | `jwt-auth-demo` | JWT issuer |
+| `app.jwt.expiry-minutes` | `30` | Access-token lifetime |
 
 ## Project structure
 
 ```text
 src/main/java/com/example/jwtauth/
 ├── auth/
-│   ├── ApiExceptionHandler.java
-│   ├── AuthController.java
-│   └── ProfileController.java
 ├── password/
-│   └── PasswordResetService.java
 ├── security/
-│   ├── JwtRevocationService.java
-│   ├── RateLimitProperties.java
-│   ├── RateLimitingFilter.java
-│   ├── RevokedJwtValidator.java
-│   └── SecurityConfig.java
 ├── user/
-│   ├── AppUser.java
-│   ├── UserRepository.java
-│   └── UserAuthenticationLookupService.java
 └── JwtAuthApplication.java
 ```
 
 ## Troubleshooting
 
-### App container fails at startup
+### API container does not start
 
-Check that `.env` contains a valid `JWT_SECRET` and `DB_PASSWORD`:
+Check environment and resolved Compose values:
 
 ```bash
 docker compose config
 docker compose logs app
 ```
 
-`JWT_SECRET` must be Base64-encoded and decode to at least 32 bytes. A bad secret or database password mismatch prevents startup or database connectivity.
+Confirm that `JWT_SECRET` is valid Base64 and decodes to at least 32 bytes.
 
-### PostgreSQL or Redis connection errors
-
-For local Maven runs, make sure the containers are running:
+### Database or Redis connection fails
 
 ```bash
 docker compose up -d db redis
 docker compose ps
 ```
 
-The Compose database is exposed on host port `5433`. The application container uses internal port `5432` through the `db` service.
+When running the app locally, PostgreSQL is available on host port `5433`; the app container connects to PostgreSQL through the internal `db:5432` address.
 
 ### JWT is rejected
 
-Confirm that the request uses `Authorization: Bearer <accessToken>`, the token has not expired, and the issuer matches `jwt-auth-demo`. Tokens are also rejected after logout until their original expiry time.
+Use `Authorization: Bearer <accessToken>` and confirm the token has not expired or been revoked. The JWT issuer must match `jwt-auth-demo`.
 
 ## Security notes
 
-- JWTs are signed with HS256 and validated for issuer and expiry.
-- Tokens are stateless and are not stored in PostgreSQL; revoked JTIs are stored in Redis until token expiry.
-- Redis caches successful email lookups and BCrypt password hashes for 10 minutes; plaintext passwords are never cached.
-- Password reset tokens are randomly generated, stored in Redis with a 15-minute TTL, and consumed after use.
-- Forgot-password responses do not reveal whether an account exists. Configure a real email delivery provider before production use.
-- Account deletion or password changes do not immediately revoke an already-issued JWT.
-- Logout revokes the current access token through its JTI; the implementation does not provide refresh tokens, roles, or MFA.
-- `spring.jpa.hibernate.ddl-auto=update` is intended for development. Use a migration tool such as Flyway or Liquibase in production.
-- Use HTTPS and a secrets manager before deploying outside a local or trusted environment.
+- All normal application endpoints are stateless.
+- Revoked JWT JTIs are stored in Redis until the original token expiry.
+- Credential lookups and BCrypt hashes are cached in Redis for 10 minutes.
+- Password reset tokens are randomly generated and expire after 15 minutes.
+- Account deletion or password changes do not immediately revoke an existing JWT.
+- There are no refresh tokens or MFA in this demo.
+- `spring.jpa.hibernate.ddl-auto=update` is intended for development. Use migrations before production.
+- Use HTTPS and a secrets manager outside a trusted local environment.

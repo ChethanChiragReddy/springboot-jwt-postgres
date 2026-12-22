@@ -2,6 +2,7 @@ package com.example.jwtauth.auth;
 
 import com.example.jwtauth.user.UserAuthenticationLookupService;
 import com.example.jwtauth.user.AppUser;
+import com.example.jwtauth.user.Role;
 import com.example.jwtauth.user.UserRepository;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
@@ -10,6 +11,7 @@ import jakarta.validation.constraints.Size;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Locale;
+import java.util.List;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -60,7 +62,7 @@ public class AuthController {
 
     public record Credentials(@NotBlank @Email String email,
                               @NotBlank @Size(min = 8, max = 72) String password) {}
-    public record Registered(Long id, String email) {}
+    public record Registered(Long id, String email, Role role) {}
     public record TokenResponse(String tokenType, String accessToken, long expiresInSeconds) {}
     public record ForgotPasswordRequest(@NotBlank @Email String email) {}
     public record ForgotPasswordResponse(String message, String resetToken) {}
@@ -75,7 +77,8 @@ public class AuthController {
         if (users.existsByEmail(email)) throw new ResponseStatusException(HttpStatus.CONFLICT, "Email already registered");
         try {
             AppUser saved = users.saveAndFlush(new AppUser(email, passwords.encode(request.password())));
-            return ResponseEntity.status(HttpStatus.CREATED).body(new Registered(saved.getId(), saved.getEmail()));
+            return ResponseEntity.status(HttpStatus.CREATED).body(
+                new Registered(saved.getId(), saved.getEmail(), saved.getRole()));
         } catch (DataIntegrityViolationException e) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Email already registered");
         }
@@ -92,7 +95,9 @@ public class AuthController {
         Instant expires = now.plus(expiryMinutes, ChronoUnit.MINUTES);
         JwtClaimsSet claims = JwtClaimsSet.builder()
             .id(UUID.randomUUID().toString())
-            .issuer(issuer).subject(user.email()).issuedAt(now).expiresAt(expires).build();
+            .issuer(issuer).subject(user.email()).issuedAt(now).expiresAt(expires)
+            .claim("roles", List.of("ROLE_" + user.role().name()))
+            .build();
         String jwt = jwtEncoder.encode(JwtEncoderParameters.from(JwsHeader.with(MacAlgorithm.HS256).build(), claims)).getTokenValue();
         return new TokenResponse("Bearer", jwt, expiryMinutes * 60);
     }
