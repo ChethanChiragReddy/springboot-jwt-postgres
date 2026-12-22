@@ -2,6 +2,10 @@
 
 A stateless authentication API built with Java 21 and Spring Boot 3.5. It uses PostgreSQL for accounts, Redis for reset tokens and logout revocation, Spring Security for bearer-token protection, and BCrypt for password hashing.
 
+## Author
+
+- Chethan Chirag Reddy
+
 ## Features
 
 - User registration and login
