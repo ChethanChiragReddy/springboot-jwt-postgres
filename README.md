@@ -305,6 +305,68 @@ Start PostgreSQL and Redis:
 docker compose up -d db redis
 ```
 
+### Debug in IntelliJ IDEA
+
+Start the local dependencies before launching the application:
+
+```bash
+docker compose up -d db redis
+```
+
+`src/main/resources/application.yml` activates the `dev` profile by default:
+
+```yaml
+spring:
+  application:
+    name: springboot-jwt-postgres
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:dev}
+```
+
+Relevant connection and JWT settings in `src/main/resources/application-dev.yaml`:
+
+```yaml
+server:
+  port: 8080
+
+spring:
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5433/authdb}
+    username: ${DB_USERNAME:authuser}
+    password: ${DB_PASSWORD:local_dev_password}
+    driver-class-name: org.postgresql.Driver
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+
+app:
+  jwt:
+    secret: ${JWT_SECRET}
+    issuer: springboot-jwt-postgres
+    expiry-minutes: 60
+  rate-limit:
+    enabled: true
+    login-limit: 5
+    login-window-seconds: 60
+    register-limit: 3
+    register-window-seconds: 60
+```
+
+In IntelliJ IDEA, open **Run → Edit Configurations → JwtAuthApplication** and add these environment variables:
+
+```text
+DB_URL=jdbc:postgresql://localhost:5433/authdb
+DB_USERNAME=authuser
+DB_PASSWORD=<your-database-password>
+JWT_SECRET=<your-jwt-secret>
+REDIS_HOST=localhost
+SPRING_PROFILES_ACTIVE=dev
+```
+
+`JWT_SECRET` must be Base64-encoded and decode to at least 32 bytes. Run `JwtAuthApplication` in Debug mode after setting the variables.
+Keep the actual `DB_PASSWORD` and `JWT_SECRET` in your local run configuration, not in this README. `REDIS_HOST` is a hostname, so use `localhost` (not a Redis JDBC/connection URL).
+
 Set environment variables and run the application.
 
 **Windows PowerShell**
