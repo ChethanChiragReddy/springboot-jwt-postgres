@@ -18,16 +18,25 @@ public class UserAuthenticationLookupService {
     public LoginCredentials findByEmail(String email) {
         AppUser user = users.findByEmail(email)
             .orElseThrow(() -> new BadCredentialsException("Invalid credentials"));
-        return new LoginCredentials(user.getEmail(), user.getPasswordHash(), user.getRole());
+        return new LoginCredentials(
+            user.getEmail(),
+            user.getPasswordHash(),
+            user.getRole(),
+            user.isMfaEnabled(),
+            user.getMfaSecret());
     }
 
     @CacheEvict(cacheNames = "userCredentials", key = "#email")
     public void evictEmail(String email) {
     }
 
-    public record LoginCredentials(String email, String passwordHash, Role role) implements Serializable {
+    public record LoginCredentials(String email, String passwordHash, Role role,
+                                   boolean mfaEnabled, String mfaSecret) implements Serializable {
         public LoginCredentials(String email, String passwordHash) {
-            this(email, passwordHash, Role.USER);
+            this(email, passwordHash, Role.USER, false, null);
+        }
+        public LoginCredentials(String email, String passwordHash, Role role) {
+            this(email, passwordHash, role, false, null);
         }
     }
 }

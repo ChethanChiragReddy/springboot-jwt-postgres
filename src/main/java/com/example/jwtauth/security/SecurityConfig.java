@@ -90,7 +90,9 @@ public class SecurityConfig {
                     "/api/auth/forgot-password",
                     "/api/auth/forgot",
                     "/api/auth/reset-password",
-                    "/api/auth/reset").permitAll()
+                    "/api/auth/reset",
+                    "/api/auth/mfa/verify",
+                    "/api/auth/mfa/challenge").permitAll()
                 .requestMatchers("/api/admin/**").hasRole("ADMIN")
                 .anyRequest().authenticated())
             .oauth2ResourceServer(oauth -> oauth

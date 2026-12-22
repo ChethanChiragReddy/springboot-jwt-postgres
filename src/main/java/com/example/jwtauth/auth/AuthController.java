@@ -30,7 +30,11 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 import com.example.jwtauth.security.JwtRevocationService;
 import com.example.jwtauth.password.PasswordResetService;
+import com.example.jwtauth.security.TotpService;
 import com.fasterxml.jackson.annotation.JsonAlias;
+import java.time.Duration;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.transaction.annotation.Transactional;
 
 @RestController
 @RequestMapping("/api/auth")
@@ -41,6 +45,8 @@ public class AuthController {
     private final JwtEncoder jwtEncoder;
     private final JwtRevocationService revocationService;
     private final PasswordResetService passwordResetService;
+    private final TotpService totpService;
+    private final StringRedisTemplate redis;
     private final String issuer;
     private final long expiryMinutes;
 
@@ -48,6 +54,8 @@ public class AuthController {
             PasswordEncoder passwords, JwtEncoder jwtEncoder,
             JwtRevocationService revocationService,
             PasswordResetService passwordResetService,
+            TotpService totpService,
+            StringRedisTemplate redis,
             @Value("${app.jwt.issuer}") String issuer,
             @Value("${app.jwt.expiry-minutes}") long expiryMinutes) {
         this.users = users;
@@ -56,6 +64,8 @@ public class AuthController {
         this.jwtEncoder = jwtEncoder;
         this.revocationService = revocationService;
         this.passwordResetService = passwordResetService;
+        this.totpService = totpService;
+        this.redis = redis;
         this.issuer = issuer;
         this.expiryMinutes = expiryMinutes;
     }
@@ -63,7 +73,18 @@ public class AuthController {
     public record Credentials(@NotBlank @Email String email,
                               @NotBlank @Size(min = 8, max = 72) String password) {}
     public record Registered(Long id, String email, Role role) {}
-    public record TokenResponse(String tokenType, String accessToken, long expiresInSeconds) {}
+    public record TokenResponse(String tokenType, String accessToken, long expiresInSeconds,
+                                boolean mfaRequired, String mfaChallengeToken) {
+        public TokenResponse(String tokenType, String accessToken, long expiresInSeconds) {
+            this(tokenType, accessToken, expiresInSeconds, false, null);
+        }
+    }
+    public record MfaCodeRequest(@NotBlank @Size(min = 6, max = 6) String code) {}
+    public record MfaSetupResponse(String secret, String otpauthUri) {}
+    public record MfaStatusResponse(boolean enabled) {}
+    public record MfaVerifyRequest(
+            @NotBlank String challengeToken,
+            @NotBlank @Size(min = 6, max = 6) String code) {}
     public record ForgotPasswordRequest(@NotBlank @Email String email) {}
     public record ForgotPasswordResponse(String message, String resetToken) {}
     public record ResetPasswordRequest(
@@ -91,15 +112,92 @@ public class AuthController {
         if (!passwords.matches(request.password(), user.passwordHash())) {
             throw new BadCredentialsException("Invalid credentials");
         }
+        if (user.mfaEnabled()) {
+            String challengeToken = UUID.randomUUID().toString();
+            redis.opsForValue().set(
+                "mfa-challenge:" + challengeToken,
+                user.email(),
+                Duration.ofMinutes(5));
+            return new TokenResponse(null, null, 0, true, challengeToken);
+        }
+        return issueToken(user.email(), user.role());
+    }
+
+    private TokenResponse issueToken(String email, Role role) {
         Instant now = Instant.now();
         Instant expires = now.plus(expiryMinutes, ChronoUnit.MINUTES);
         JwtClaimsSet claims = JwtClaimsSet.builder()
             .id(UUID.randomUUID().toString())
-            .issuer(issuer).subject(user.email()).issuedAt(now).expiresAt(expires)
-            .claim("roles", List.of("ROLE_" + user.role().name()))
+            .issuer(issuer).subject(email).issuedAt(now).expiresAt(expires)
+            .claim("roles", List.of("ROLE_" + role.name()))
             .build();
         String jwt = jwtEncoder.encode(JwtEncoderParameters.from(JwsHeader.with(MacAlgorithm.HS256).build(), claims)).getTokenValue();
         return new TokenResponse("Bearer", jwt, expiryMinutes * 60);
+    }
+
+    @PostMapping("/mfa/setup")
+    @Transactional
+    public MfaSetupResponse setupMfa(@AuthenticationPrincipal Jwt jwt) {
+        if (jwt == null) throw new BadCredentialsException("Authentication required");
+        AppUser user = users.findByEmail(jwt.getSubject())
+            .orElseThrow(() -> new BadCredentialsException("Invalid credentials"));
+        String secret = totpService.generateSecret();
+        user.setMfaSecret(secret);
+        users.save(user);
+        userLookup.evictEmail(user.getEmail());
+        return new MfaSetupResponse(secret, totpService.buildOtpAuthUri(issuer, user.getEmail(), secret));
+    }
+
+    @PostMapping("/mfa/enable")
+    @Transactional
+    public MfaStatusResponse enableMfa(@AuthenticationPrincipal Jwt jwt,
+                                       @Valid @RequestBody MfaCodeRequest request) {
+        if (jwt == null) throw new BadCredentialsException("Authentication required");
+        AppUser user = users.findByEmail(jwt.getSubject())
+            .orElseThrow(() -> new BadCredentialsException("Invalid credentials"));
+        if (user.getMfaSecret() == null || !totpService.verify(user.getMfaSecret(), request.code())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid MFA code");
+        }
+        user.setMfaEnabled(true);
+        users.save(user);
+        userLookup.evictEmail(user.getEmail());
+        return new MfaStatusResponse(true);
+    }
+
+    @PostMapping("/mfa/disable")
+    @Transactional
+    public MfaStatusResponse disableMfa(@AuthenticationPrincipal Jwt jwt,
+                                        @Valid @RequestBody MfaCodeRequest request) {
+        if (jwt == null) throw new BadCredentialsException("Authentication required");
+        AppUser user = users.findByEmail(jwt.getSubject())
+            .orElseThrow(() -> new BadCredentialsException("Invalid credentials"));
+        if (!user.isMfaEnabled() || user.getMfaSecret() == null
+                || !totpService.verify(user.getMfaSecret(), request.code())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid MFA code");
+        }
+        user.setMfaEnabled(false);
+        user.setMfaSecret(null);
+        users.save(user);
+        userLookup.evictEmail(user.getEmail());
+        return new MfaStatusResponse(false);
+    }
+
+    @PostMapping({"/mfa/verify", "/mfa/challenge"})
+    public TokenResponse verifyMfa(@Valid @RequestBody MfaVerifyRequest request) {
+        String key = "mfa-challenge:" + request.challengeToken().trim();
+        String email = redis.opsForValue().get(key);
+        if (email == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid or expired MFA challenge");
+        }
+        AppUser user = users.findByEmail(email)
+            .orElseThrow(() -> new ResponseStatusException(
+                HttpStatus.BAD_REQUEST, "Invalid or expired MFA challenge"));
+        if (!user.isMfaEnabled() || user.getMfaSecret() == null
+                || !totpService.verify(user.getMfaSecret(), request.code())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid MFA code");
+        }
+        redis.delete(key);
+        return issueToken(user.getEmail(), user.getRole());
     }
 
     @PostMapping("/logout")

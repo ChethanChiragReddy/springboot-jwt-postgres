@@ -1,6 +1,6 @@
 # Spring Boot JWT Authentication
 
-A stateless authentication API built with Java 21 and Spring Boot 3.5. It uses PostgreSQL for accounts, Redis for reset tokens and logout revocation, Spring Security for bearer-token protection, and BCrypt for password hashing.
+A stateless authentication API built with Java 21 and Spring Boot 3.5. It uses PostgreSQL for accounts, Redis for reset tokens, MFA challenges, and logout revocation, Spring Security for bearer-token protection, BCrypt for password hashing, and TOTP-compatible MFA.
 
 ## Author
 
@@ -15,6 +15,7 @@ A stateless authentication API built with Java 21 and Spring Boot 3.5. It uses P
 - Redis-cached credential lookups
 - Per-IP rate limiting for login and registration
 - Password reset tokens with a 15-minute TTL
+- TOTP-based MFA with setup, enable, disable, and challenge verification
 - Docker Compose setup for the API, PostgreSQL, and Redis
 
 ## Technology
@@ -43,6 +44,7 @@ flowchart LR
         Profile["ProfileController"]
         Admin["AdminController"]
         Lookup["Credential lookup service"]
+        MFA["TOTP MFA service"]
         Reset["Password reset service"]
         Revocation["JWT revocation service"]
     end
@@ -57,6 +59,7 @@ flowchart LR
     Security -->|"ADMIN role"| Admin
 
     Auth --> Lookup
+    Auth --> MFA
     Auth -->|"Sign / issue JWT"| Security
     Auth --> Reset
     Auth --> Revocation
@@ -65,6 +68,7 @@ flowchart LR
     Reset -->|"Reset token<br/>15-minute TTL"| Redis
     Reset -->|"Update password"| PostgreSQL
     Revocation -->|"Store revoked JTI"| Redis
+    MFA -->|"Store MFA challenge<br/>5-minute TTL"| Redis
     Auth -->|"Register / login"| PostgreSQL
 ```
 
@@ -73,9 +77,10 @@ flowchart LR
 1. The client sends a request to the Spring Boot API.
 2. The rate-limiting filter checks authentication requests by client IP.
 3. Spring Security permits public authentication endpoints or validates protected requests with an HS256 JWT.
-4. Login requests use PostgreSQL account data and BCrypt password verification; successful login creates a signed JWT containing the subject, role, issuer, expiry, and JTI.
-5. Protected requests check JWT validity and role access. Logout stores the JWT JTI in Redis until the token expires.
-6. Redis also caches credential lookups and stores password reset tokens with a 15-minute TTL.
+4. Login requests use PostgreSQL account data and BCrypt password verification. Accounts without MFA receive a signed JWT immediately.
+5. Accounts with MFA receive a five-minute challenge token after password verification. A matching six-digit TOTP code exchanges the challenge for a JWT.
+6. Protected requests check JWT validity and role access. Logout stores the JWT JTI in Redis until the token expires.
+7. Redis caches credential lookups and stores password reset and MFA challenge tokens.
 
 ## Quick start
 
@@ -139,9 +144,13 @@ docker compose down -v
 | Method | Endpoint | Access | Description |
 | --- | --- | --- | --- |
 | `POST` | `/api/auth/register` | Public | Register a `USER` account |
-| `POST` | `/api/auth/login` | Public | Return a JWT |
+| `POST` | `/api/auth/login` | Public | Return a JWT or an MFA challenge |
 | `POST` | `/api/auth/forgot-password` or `/api/auth/forgot` | Public | Create a password reset token |
 | `POST` | `/api/auth/reset-password` or `/api/auth/reset` | Public | Reset a password |
+| `POST` | `/api/auth/mfa/setup` | Bearer token | Generate a TOTP secret and authenticator URI |
+| `POST` | `/api/auth/mfa/enable` | Bearer token | Enable MFA after verifying a TOTP code |
+| `POST` | `/api/auth/mfa/disable` | Bearer token | Disable MFA after verifying a TOTP code |
+| `POST` | `/api/auth/mfa/verify` | Public | Exchange an MFA challenge for a JWT |
 | `POST` | `/api/auth/logout` | Bearer token | Revoke the current JWT |
 | `GET` | `/api/me` | Bearer token | Return the authenticated email |
 | `GET` | `/api/admin/status` | Bearer token (`ADMIN`) | Confirm admin access |
@@ -180,7 +189,9 @@ Response: `200 OK`
 {
   "tokenType": "Bearer",
   "accessToken": "<jwt>",
-  "expiresInSeconds": 1800
+  "expiresInSeconds": 1800,
+  "mfaRequired": false,
+  "mfaChallengeToken": null
 }
 ```
 
@@ -191,6 +202,46 @@ Invalid credentials return `401 Unauthorized`:
   "error": "Invalid credentials"
 }
 ```
+
+When MFA is enabled, password login returns a short-lived challenge instead of an access token:
+
+```json
+{
+  "tokenType": null,
+  "accessToken": null,
+  "expiresInSeconds": 0,
+  "mfaRequired": true,
+  "mfaChallengeToken": "<challenge-token>"
+}
+```
+
+Verify the six-digit authenticator code within five minutes:
+
+```bash
+curl -X POST http://localhost:8080/api/auth/mfa/verify \
+  -H "Content-Type: application/json" \
+  -d '{"challengeToken":"<challenge-token>","code":"123456"}'
+```
+
+### MFA setup
+
+Generate a TOTP secret and authenticator-app URI while authenticated:
+
+```bash
+curl -X POST http://localhost:8080/api/auth/mfa/setup \
+  -H "Authorization: Bearer <jwt>"
+```
+
+Add the returned `secret` or `otpauthUri` to an authenticator app, then enable MFA by submitting a current six-digit code:
+
+```bash
+curl -X POST http://localhost:8080/api/auth/mfa/enable \
+  -H "Authorization: Bearer <jwt>" \
+  -H "Content-Type: application/json" \
+  -d '{"code":"123456"}'
+```
+
+To disable MFA, submit a current code through `/api/auth/mfa/disable` using the same request format.
 
 ### Password reset
 
@@ -349,7 +400,9 @@ Use `Authorization: Bearer <accessToken>` and confirm the token has not expired 
 - Revoked JWT JTIs are stored in Redis until the original token expiry.
 - Credential lookups and BCrypt hashes are cached in Redis for 10 minutes.
 - Password reset tokens are randomly generated and expire after 15 minutes.
+- MFA challenges expire after five minutes and are consumed after successful TOTP verification.
+- TOTP verification accepts the current 30-second code and one adjacent time window.
 - Account deletion or password changes do not immediately revoke an existing JWT.
-- There are no refresh tokens or MFA in this demo.
+- There are no refresh tokens in this demo.
 - `spring.jpa.hibernate.ddl-auto=update` is intended for development. Use migrations before production.
 - Use HTTPS and a secrets manager outside a trusted local environment.

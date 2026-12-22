@@ -14,6 +14,10 @@ public class AppUser {
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 20)
     private Role role = Role.USER;
+    @Column(length = 64)
+    private String mfaSecret;
+    @Column(nullable = false)
+    private boolean mfaEnabled = false;
 
     protected AppUser() {}
     public AppUser(String email, String passwordHash) {
@@ -32,4 +36,8 @@ public class AppUser {
     public void setPasswordHash(String passwordHash) { this.passwordHash = passwordHash; }
     public Role getRole() { return role == null ? Role.USER : role; }
     public void setRole(Role role) { this.role = role == null ? Role.USER : role; }
+    public String getMfaSecret() { return mfaSecret; }
+    public void setMfaSecret(String mfaSecret) { this.mfaSecret = mfaSecret; }
+    public boolean isMfaEnabled() { return mfaEnabled; }
+    public void setMfaEnabled(boolean mfaEnabled) { this.mfaEnabled = mfaEnabled; }
 }
