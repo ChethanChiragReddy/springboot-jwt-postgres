@@ -27,6 +27,8 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 import com.example.jwtauth.security.JwtRevocationService;
+import com.example.jwtauth.password.PasswordResetService;
+import com.fasterxml.jackson.annotation.JsonAlias;
 
 @RestController
 @RequestMapping("/api/auth")
@@ -36,12 +38,14 @@ public class AuthController {
     private final PasswordEncoder passwords;
     private final JwtEncoder jwtEncoder;
     private final JwtRevocationService revocationService;
+    private final PasswordResetService passwordResetService;
     private final String issuer;
     private final long expiryMinutes;
 
     public AuthController(UserRepository users, UserAuthenticationLookupService userLookup,
             PasswordEncoder passwords, JwtEncoder jwtEncoder,
             JwtRevocationService revocationService,
+            PasswordResetService passwordResetService,
             @Value("${app.jwt.issuer}") String issuer,
             @Value("${app.jwt.expiry-minutes}") long expiryMinutes) {
         this.users = users;
@@ -49,6 +53,7 @@ public class AuthController {
         this.passwords = passwords;
         this.jwtEncoder = jwtEncoder;
         this.revocationService = revocationService;
+        this.passwordResetService = passwordResetService;
         this.issuer = issuer;
         this.expiryMinutes = expiryMinutes;
     }
@@ -57,6 +62,12 @@ public class AuthController {
                               @NotBlank @Size(min = 8, max = 72) String password) {}
     public record Registered(Long id, String email) {}
     public record TokenResponse(String tokenType, String accessToken, long expiresInSeconds) {}
+    public record ForgotPasswordRequest(@NotBlank @Email String email) {}
+    public record ForgotPasswordResponse(String message, String resetToken) {}
+    public record ResetPasswordRequest(
+            @JsonAlias("resetToken") @NotBlank String token,
+            @JsonAlias("password") @NotBlank @Size(min = 8, max = 72) String newPassword) {}
+    public record ResetPasswordResponse(String message) {}
 
     @PostMapping("/register")
     public ResponseEntity<Registered> register(@Valid @RequestBody Credentials request) {
@@ -92,5 +103,21 @@ public class AuthController {
             revocationService.revokeToken(jwt.getId(), jwt.getExpiresAt());
         }
         return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping({"/forgot-password", "/forgot"})
+    public ResponseEntity<ForgotPasswordResponse> forgotPassword(
+            @Valid @RequestBody ForgotPasswordRequest request) {
+        String token = passwordResetService.createResetToken(request.email());
+        return ResponseEntity.ok(new ForgotPasswordResponse(
+            "If the email is registered, a password reset token has been issued.",
+            token));
+    }
+
+    @PostMapping({"/reset-password", "/reset"})
+    public ResponseEntity<ResetPasswordResponse> resetPassword(
+            @Valid @RequestBody ResetPasswordRequest request) {
+        passwordResetService.resetPassword(request.token(), request.newPassword());
+        return ResponseEntity.ok(new ResetPasswordResponse("Password has been reset."));
     }
 }

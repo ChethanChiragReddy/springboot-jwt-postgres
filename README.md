@@ -2,7 +2,7 @@
 
 @author chethan chirag reddy
 
-A stateless JWT authentication API built with Java 21 and Spring Boot 3.5. PostgreSQL stores user accounts, Redis caches successful authentication lookups, and Spring Security validates HS256 bearer tokens.
+A stateless JWT authentication API built with Java 21 and Spring Boot 3.5. PostgreSQL stores user accounts, Redis caches authentication lookups and stores expiring password reset tokens, and Spring Security validates HS256 bearer tokens.
 
 ## Features
 
@@ -13,6 +13,7 @@ A stateless JWT authentication API built with Java 21 and Spring Boot 3.5. Postg
 - Protected `/api/me` profile endpoint
 - Redis-backed credential lookup caching
 - Configurable per-IP rate limits for login and registration
+- Password reset tokens in Redis expire after 15 minutes
 - Docker Compose setup for the API, PostgreSQL, and Redis
 
 ## Stack
@@ -39,10 +40,10 @@ Spring Security -> RateLimit filter -> Auth / Profile controllers
                          |                  |
                          |                  +-> PostgreSQL (users)
                          |
-                         +-> Redis (credential cache and revoked JTIs)
+                         +-> Redis (credential cache, revoked JTIs, reset tokens)
 ```
 
-JWTs contain an issuer, subject, issued-at time, expiry, and unique JTI. PostgreSQL owns user accounts, Redis caches successful credential lookups for 10 minutes, and Redis also stores revoked JTIs until the corresponding token expires.
+JWTs contain an issuer, subject, issued-at time, expiry, and unique JTI. PostgreSQL owns user accounts, Redis caches successful credential lookups for 10 minutes, stores revoked JTIs until token expiry, and stores password reset tokens for 15 minutes.
 
 ## Quick start with Docker Compose
 
@@ -118,6 +119,8 @@ docker compose down -v
 | --- | --- | --- | --- |
 | `POST` | `/api/auth/register` | Public | Create an account |
 | `POST` | `/api/auth/login` | Public | Authenticate and return a JWT |
+| `POST` | `/api/auth/forgot-password` | Public | Issue a 15-minute password reset token |
+| `POST` | `/api/auth/reset-password` | Public | Reset a password using a valid reset token |
 | `POST` | `/api/auth/logout` | Bearer token | Revoke the current JWT |
 | `GET` | `/api/me` | Bearer token | Return the authenticated email |
 
@@ -165,6 +168,28 @@ Invalid credentials return `401 Unauthorized` with:
   "error": "Invalid credentials"
 }
 ```
+
+### Password reset
+
+Request a reset token:
+
+```bash
+curl -i -X POST http://localhost:8080/api/auth/forgot-password \
+  -H "Content-Type: application/json" \
+  -d '{"email":"test@example.com"}'
+```
+
+The response includes a 15-minute `resetToken` for this demo. In production, deliver this value through a secure email service instead of returning it in the API response.
+
+Reset the password with:
+
+```bash
+curl -i -X POST http://localhost:8080/api/auth/reset-password \
+  -H "Content-Type: application/json" \
+  -d '{"token":"<resetToken>","newPassword":"NewPass123!"}'
+```
+
+Invalid or expired reset tokens return `400 Bad Request`. A successful reset invalidates the token and clears the cached credential lookup for the account. The alias fields `resetToken` and `password` are also accepted in the reset request.
 
 ### Get the current profile
 
@@ -269,6 +294,8 @@ src/main/java/com/example/jwtauth/
 │   ├── ApiExceptionHandler.java
 │   ├── AuthController.java
 │   └── ProfileController.java
+├── password/
+│   └── PasswordResetService.java
 ├── security/
 │   ├── JwtRevocationService.java
 │   ├── RateLimitProperties.java
@@ -315,7 +342,9 @@ Confirm that the request uses `Authorization: Bearer <accessToken>`, the token h
 - JWTs are signed with HS256 and validated for issuer and expiry.
 - Tokens are stateless and are not stored in PostgreSQL; revoked JTIs are stored in Redis until token expiry.
 - Redis caches successful email lookups and BCrypt password hashes for 10 minutes; plaintext passwords are never cached.
+- Password reset tokens are randomly generated, stored in Redis with a 15-minute TTL, and consumed after use.
+- Forgot-password responses do not reveal whether an account exists. Configure a real email delivery provider before production use.
 - Account deletion or password changes do not immediately revoke an already-issued JWT.
-- Logout revokes the current access token through its JTI; the implementation does not provide refresh tokens, email verification, password reset, roles, or MFA.
+- Logout revokes the current access token through its JTI; the implementation does not provide refresh tokens, roles, or MFA.
 - `spring.jpa.hibernate.ddl-auto=update` is intended for development. Use a migration tool such as Flyway or Liquibase in production.
 - Use HTTPS and a secrets manager before deploying outside a local or trusted environment.

@@ -2,6 +2,7 @@ package com.example.jwtauth.user;
 
 import java.io.Serializable;
 import org.springframework.cache.annotation.Cacheable;
+import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.stereotype.Service;
 
@@ -18,6 +19,10 @@ public class UserAuthenticationLookupService {
         AppUser user = users.findByEmail(email)
             .orElseThrow(() -> new BadCredentialsException("Invalid credentials"));
         return new LoginCredentials(user.getEmail(), user.getPasswordHash());
+    }
+
+    @CacheEvict(cacheNames = "userCredentials", key = "#email")
+    public void evictEmail(String email) {
     }
 
     public record LoginCredentials(String email, String passwordHash) implements Serializable {}
