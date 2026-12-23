@@ -151,6 +151,7 @@ docker compose down -v
 | `POST` | `/api/auth/mfa/enable` | Bearer token | Enable MFA after verifying a TOTP code |
 | `POST` | `/api/auth/mfa/disable` | Bearer token | Disable MFA after verifying a TOTP code |
 | `POST` | `/api/auth/mfa/verify` | Public | Exchange an MFA challenge for a JWT |
+| `POST` | `/api/auth/refresh` | Public | Rotate a refresh token and issue a new token pair |
 | `POST` | `/api/auth/logout` | Bearer token | Revoke the current JWT |
 | `GET` | `/api/me` | Bearer token | Return the authenticated email |
 | `GET` | `/api/admin/status` | Bearer token (`ADMIN`) | Confirm admin access |
@@ -190,10 +191,23 @@ Response: `200 OK`
   "tokenType": "Bearer",
   "accessToken": "<jwt>",
   "expiresInSeconds": 1800,
+  "refreshToken": "<opaque-refresh-token>",
+  "refreshExpiresInSeconds": 604800,
   "mfaRequired": false,
   "mfaChallengeToken": null
 }
 ```
+
+### Refresh
+
+```bash
+curl -X POST http://localhost:8080/api/auth/refresh \
+  -H "Content-Type: application/json" \
+  -d '{"refreshToken":"<opaque-refresh-token>"}'
+```
+
+Refresh tokens are single-use and rotate on every successful refresh. Invalid or expired
+refresh tokens return `401 Unauthorized`.
 
 Invalid credentials return `401 Unauthorized`:
 
@@ -345,6 +359,7 @@ app:
     secret: ${JWT_SECRET}
     issuer: springboot-jwt-postgres
     expiry-minutes: 60
+    refresh-expiry-days: 7
   rate-limit:
     enabled: true
     login-limit: 5
@@ -418,6 +433,8 @@ mvn test
 | `RATE_LIMIT_REGISTER_WINDOW_SECONDS` | `60` | Registration rate-limit window |
 | `app.jwt.issuer` | `jwt-auth-demo` | JWT issuer |
 | `app.jwt.expiry-minutes` | `30` | Access-token lifetime |
+| `JWT_REFRESH_EXPIRY_DAYS` | `7` | Refresh-token lifetime |
+| `app.jwt.refresh-expiry-days` | `7` | Refresh-token lifetime |
 
 ## Project structure
 
@@ -465,6 +482,7 @@ Use `Authorization: Bearer <accessToken>` and confirm the token has not expired 
 - MFA challenges expire after five minutes and are consumed after successful TOTP verification.
 - TOTP verification accepts the current 30-second code and one adjacent time window.
 - Account deletion or password changes do not immediately revoke an existing JWT.
-- There are no refresh tokens in this demo.
+- Refresh tokens are opaque, stored in Redis, single-use, and rotated on refresh.
+- Logging out revokes the access token JTI and all refresh tokens for the authenticated user.
 - `spring.jpa.hibernate.ddl-auto=update` is intended for development. Use migrations before production.
 - Use HTTPS and a secrets manager outside a trusted local environment.

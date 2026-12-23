@@ -63,5 +63,13 @@ public class PasswordResetService {
         user.setPasswordHash(passwords.encode(newPassword));
         users.save(user);
         userLookup.evictEmail(email);
+        String familyKey = "refresh-tokens:" + email;
+        java.util.Set<String> refreshTokens = redis.opsForSet().members(familyKey);
+        if (refreshTokens != null) {
+            for (String refreshToken : refreshTokens) {
+                redis.delete("refresh-token:" + refreshToken);
+            }
+        }
+        redis.delete(familyKey);
     }
 }

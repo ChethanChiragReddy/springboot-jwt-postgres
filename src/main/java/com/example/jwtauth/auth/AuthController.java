@@ -49,6 +49,8 @@ public class AuthController {
     private final StringRedisTemplate redis;
     private final String issuer;
     private final long expiryMinutes;
+    @Value("${app.jwt.refresh-expiry-days:7}")
+    private long refreshExpiryDays = 7;
 
     public AuthController(UserRepository users, UserAuthenticationLookupService userLookup,
             PasswordEncoder passwords, JwtEncoder jwtEncoder,
@@ -74,9 +76,14 @@ public class AuthController {
                               @NotBlank @Size(min = 8, max = 72) String password) {}
     public record Registered(Long id, String email, Role role) {}
     public record TokenResponse(String tokenType, String accessToken, long expiresInSeconds,
+                                String refreshToken, long refreshExpiresInSeconds,
                                 boolean mfaRequired, String mfaChallengeToken) {
         public TokenResponse(String tokenType, String accessToken, long expiresInSeconds) {
-            this(tokenType, accessToken, expiresInSeconds, false, null);
+            this(tokenType, accessToken, expiresInSeconds, null, 0, false, null);
+        }
+        public TokenResponse(String tokenType, String accessToken, long expiresInSeconds,
+                             boolean mfaRequired, String mfaChallengeToken) {
+            this(tokenType, accessToken, expiresInSeconds, null, 0, mfaRequired, mfaChallengeToken);
         }
     }
     public record MfaCodeRequest(@NotBlank @Size(min = 6, max = 6) String code) {}
@@ -85,6 +92,8 @@ public class AuthController {
     public record MfaVerifyRequest(
             @NotBlank String challengeToken,
             @NotBlank @Size(min = 6, max = 6) String code) {}
+    public record RefreshRequest(
+            @NotBlank @JsonAlias({"refresh_token", "refreshToken"}) String refreshToken) {}
     public record ForgotPasswordRequest(@NotBlank @Email String email) {}
     public record ForgotPasswordResponse(String message, String resetToken) {}
     public record ResetPasswordRequest(
@@ -132,7 +141,47 @@ public class AuthController {
             .claim("roles", List.of("ROLE_" + role.name()))
             .build();
         String jwt = jwtEncoder.encode(JwtEncoderParameters.from(JwsHeader.with(MacAlgorithm.HS256).build(), claims)).getTokenValue();
-        return new TokenResponse("Bearer", jwt, expiryMinutes * 60);
+        String refreshToken = issueRefreshToken(email);
+        return new TokenResponse("Bearer", jwt, expiryMinutes * 60,
+            refreshToken, refreshExpiryDays * 24 * 60 * 60, false, null);
+    }
+
+    private String issueRefreshToken(String email) {
+        String token = UUID.randomUUID().toString();
+        Duration ttl = Duration.ofDays(refreshExpiryDays);
+        redis.opsForValue().set("refresh-token:" + token, email, ttl);
+        redis.opsForSet().add("refresh-tokens:" + email, token);
+        redis.expire("refresh-tokens:" + email, ttl);
+        return token;
+    }
+
+    private void revokeRefreshTokens(String email) {
+        if (email == null) {
+            return;
+        }
+        String familyKey = "refresh-tokens:" + email;
+        java.util.Set<String> tokens = redis.opsForSet().members(familyKey);
+        if (tokens != null) {
+            for (String token : tokens) {
+                redis.delete("refresh-token:" + token);
+            }
+        }
+        redis.delete(familyKey);
+    }
+
+    @PostMapping("/refresh")
+    public TokenResponse refresh(@Valid @RequestBody RefreshRequest request) {
+        String refreshToken = request.refreshToken().trim();
+        String key = "refresh-token:" + refreshToken;
+        String email = redis.opsForValue().getAndDelete(key);
+        if (email == null) {
+            throw new BadCredentialsException("Invalid or expired refresh token");
+        }
+
+        redis.opsForSet().remove("refresh-tokens:" + email, refreshToken);
+        AppUser user = users.findByEmail(email)
+            .orElseThrow(() -> new BadCredentialsException("Invalid or expired refresh token"));
+        return issueToken(user.getEmail(), user.getRole());
     }
 
     @PostMapping("/mfa/setup")
@@ -201,9 +250,19 @@ public class AuthController {
     }
 
     @PostMapping("/logout")
-    public ResponseEntity<Void> logout(@AuthenticationPrincipal Jwt jwt) {
+    public ResponseEntity<Void> logout(@AuthenticationPrincipal Jwt jwt,
+                                       @RequestBody(required = false) RefreshRequest request) {
         if (jwt != null) {
             revocationService.revokeToken(jwt.getId(), jwt.getExpiresAt());
+            revokeRefreshTokens(jwt.getSubject());
+        } else if (request != null && request.refreshToken() != null
+                && !request.refreshToken().isBlank()) {
+            String refreshToken = request.refreshToken().trim();
+            String email = redis.opsForValue().getAndDelete("refresh-token:" + refreshToken);
+            if (email != null) {
+                redis.opsForSet().remove("refresh-tokens:" + email, refreshToken);
+                revokeRefreshTokens(email);
+            }
         }
         return ResponseEntity.noContent().build();
     }
