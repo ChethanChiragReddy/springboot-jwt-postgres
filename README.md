@@ -34,53 +34,97 @@ A stateless authentication API built with Java 21 and Spring Boot 3.5. It uses P
 ## Architecture
 
 ```mermaid
-flowchart LR
+flowchart TD
     Client["Client"]
 
-    subgraph Spring["Spring Boot API"]
-        Filter["Rate limiting filter"]
-        Security["Spring Security<br/>JWT resource server"]
+    subgraph API["Spring Boot API"]
+        Filter["Per-IP rate limiting filter<br/>Login and registration"]
+        Security["Spring Security filter chain<br/>HS256 JWT resource server"]
         Auth["AuthController"]
         Profile["ProfileController"]
         Admin["AdminController"]
-        Lookup["Credential lookup service"]
-        MFA["TOTP MFA service"]
-        Reset["Password reset service"]
-        Revocation["JWT revocation service"]
+        Lookup["UserAuthenticationLookupService"]
+        Reset["PasswordResetService"]
+        MFA["TotpService"]
+        Revocation["JwtRevocationService"]
+        Repository["UserRepository"]
     end
 
-    PostgreSQL[("PostgreSQL")]
-    Redis[("Redis")]
+    PostgreSQL[("PostgreSQL 17<br/>Accounts and MFA settings")]
+    Redis[("Redis 7<br/>Tokens, challenges, cache and revocation")]
 
     Client -->|"HTTP request"| Filter
     Filter --> Security
-    Security -->|"Public auth endpoints"| Auth
-    Security -->|"Bearer token"| Profile
-    Security -->|"ADMIN role"| Admin
+    Security -->|"Public auth routes"| Auth
+    Security -->|"Bearer token + USER"| Profile
+    Security -->|"Bearer token + ADMIN role"| Admin
 
     Auth --> Lookup
-    Auth --> MFA
-    Auth -->|"Sign / issue JWT"| Security
+    Auth --> Repository
     Auth --> Reset
+    Auth --> MFA
     Auth --> Revocation
-    Lookup <-->|"Cached credential lookup"| Redis
-    Lookup -->|"Load account"| PostgreSQL
-    Reset -->|"Reset token<br/>15-minute TTL"| Redis
-    Reset -->|"Update password"| PostgreSQL
-    Revocation -->|"Store revoked JTI"| Redis
-    MFA -->|"Store MFA challenge<br/>5-minute TTL"| Redis
-    Auth -->|"Register / login"| PostgreSQL
+    Lookup -->|"Spring cache: userCredentials"| Redis
+    Lookup --> Repository
+    Repository -->|"JPA"| PostgreSQL
+    Reset -->|"Read and update account"| Repository
+    Reset -->|"15-minute reset token"| Redis
+    MFA -->|"MFA challenge: 5-minute TTL"| Redis
+    Revocation -->|"Revoked JTI until access-token expiry"| Redis
+    Auth -->|"Opaque refresh token<br/>7-day TTL"| Redis
+    Auth -->|"Signed access token<br/>HS256"| Client
 ```
 
-### Request flow
+### Component responsibilities
+
+| Area | Responsibility |
+| --- | --- |
+| `AuthController` | Registration, login, access/refresh token issuance, MFA setup and verification, logout, and password reset endpoints |
+| `ProfileController` | Returns the identity represented by the authenticated JWT |
+| `AdminController` | Confirms role-protected administrative access |
+| `SecurityConfig` | Configures stateless Spring Security, JWT signing/validation, role conversion, public routes, and protected routes |
+| `RateLimitingFilter` | Applies fixed-window limits to login and registration requests by client IP |
+| `UserAuthenticationLookupService` | Loads users and caches credential lookups for BCrypt and role/MFA checks |
+| `PasswordResetService` | Creates and consumes reset tokens and updates BCrypt password hashes |
+| `TotpService` | Generates TOTP secrets and verifies six-digit authenticator codes |
+| `JwtRevocationService` | Stores revoked access-token JTIs in Redis and checks them during JWT validation |
+| `UserRepository` | Persists accounts and MFA configuration through Spring Data JPA |
+
+### Authentication flow
+
+```mermaid
+stateDiagram-v2
+    [*] --> PasswordVerification
+    PasswordVerification --> MFAChallenge: MFA enabled
+    PasswordVerification --> Authenticated: MFA disabled
+    MFAChallenge --> Authenticated: Valid TOTP code
+    MFAChallenge --> MFAChallenge: Invalid code
+    Authenticated --> Refreshed: Valid refresh token
+    Refreshed --> Authenticated: Rotated token pair
+    Authenticated --> Revoked: Logout
+    Refreshed --> Revoked: Logout
+    Revoked --> [*]
+```
 
 1. The client sends a request to the Spring Boot API.
 2. The rate-limiting filter checks authentication requests by client IP.
 3. Spring Security permits public authentication endpoints or validates protected requests with an HS256 JWT.
-4. Login requests use PostgreSQL account data and BCrypt password verification. Accounts without MFA receive a signed JWT immediately.
-5. Accounts with MFA receive a five-minute challenge token after password verification. A matching six-digit TOTP code exchanges the challenge for a JWT.
-6. Protected requests check JWT validity and role access. Logout stores the JWT JTI in Redis until the token expires.
-7. Redis caches credential lookups and stores password reset and MFA challenge tokens.
+4. Login loads the account through the credential cache, verifies the BCrypt password hash, and issues an access/refresh token pair when MFA is disabled.
+5. With MFA enabled, password verification creates a five-minute Redis-backed MFA challenge. A matching TOTP code exchanges the challenge for an access/refresh token pair.
+6. Refresh requests atomically consume and remove an opaque Redis refresh token, then issue a new token pair. The old refresh token cannot be reused.
+7. Protected requests validate issuer, signature, expiry, and the revoked-JTI list. The JWT roles claim supplies `USER` or `ADMIN` authorities.
+8. Logout revokes the access-token JTI and removes the user's refresh-token family from Redis.
+
+### Redis state
+
+| Redis key or pattern | Purpose | Lifetime |
+| --- | --- | --- |
+| `userCredentials::<email>` | Cached credential lookup from the Spring cache | Redis cache configuration default |
+| `refresh-token:<uuid>` | Opaque refresh token mapped to the account email | 7 days |
+| `refresh-tokens:<email>` | Set of active refresh tokens for a user | Refreshed to the refresh-token lifetime |
+| `mfa-challenge:<uuid>` | Account email waiting for TOTP verification | 5 minutes |
+| `password-reset:<uuid>` | Account email authorized to reset a password | 15 minutes |
+| `revoked-jwt:<jti>` | Revoked access-token identifier | Remaining access-token lifetime |
 
 ## Quick start
 
@@ -477,7 +521,7 @@ Use `Authorization: Bearer <accessToken>` and confirm the token has not expired 
 
 - All normal application endpoints are stateless.
 - Revoked JWT JTIs are stored in Redis until the original token expiry.
-- Credential lookups and BCrypt hashes are cached in Redis for 10 minutes.
+- Credential lookups and BCrypt hashes are cached in Redis through Spring's cache abstraction.
 - Password reset tokens are randomly generated and expire after 15 minutes.
 - MFA challenges expire after five minutes and are consumed after successful TOTP verification.
 - TOTP verification accepts the current 30-second code and one adjacent time window.
