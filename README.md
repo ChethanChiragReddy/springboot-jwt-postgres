@@ -493,7 +493,7 @@ src/main/java/com/example/jwtauth/
 
 ## CI/CD
 
-GitHub Actions runs `mvn verify` on pushes and pull requests. After verification, pushes to `master` and version tags matching `v*` build and publish the Docker image to GitHub Container Registry (`ghcr.io/<owner>/springboot-jwt-postgres`). The `master` image is also tagged `latest`; version tags are preserved.
+GitHub Actions runs `mvn verify` on pushes and pull requests. JaCoCo generates HTML and XML coverage reports under `target/site/jacoco/`, and CI uploads them as the `jacoco-coverage-report` artifact for 14 days. After verification, pushes to `master` and version tags matching `v*` build and publish the Docker image to GitHub Container Registry (`ghcr.io/<owner>/springboot-jwt-postgres`). The `master` image is also tagged `latest`; version tags are preserved.
 
 ## Troubleshooting
 
